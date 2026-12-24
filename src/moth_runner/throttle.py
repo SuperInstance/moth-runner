@@ -8,8 +8,7 @@ Policy (documented, deterministic):
 - window in [1, 8]
 - expand iff: >=2 campaigns run AND chains verify AND
   starvation_per_1k_moves < 100 (hunters aren't just dying)
-- contract iff: starvation_per_1k_moves >= 300 OR no campaign completed
-  in the last 2 decisions (runner is stalling)
+- contract iff: starvation_per_1k_moves >= 300 OR the chain is broken
 - else: hold, and book a REFUSAL explaining the hold —
   a hold without a reason is a rumor.
 """
@@ -34,9 +33,10 @@ class Throttle:
         sig = witness.quality_signals()
         if not ok:
             reason = f"chain_broken:{errors[0] if errors else 'unknown'}"
-            self.window = max(MIN_WINDOW, self.window - 1)
-            witness.throttle(self.window + 1, self.window, reason)
-            return self.window, reason, True
+            before = self.window
+            self.window = max(MIN_WINDOW, before - 1)
+            witness.throttle(before, self.window, reason)
+            return self.window, reason, self.window != before
 
         if sig["campaigns_run"] < 2:
             # insufficient evidence: refuse to expand, hold the window,

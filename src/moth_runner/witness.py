@@ -10,6 +10,11 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+try:
+    import fcntl
+except ImportError:  # Windows: no advisory lock, keep to one writer
+    fcntl = None
+
 from .vendor_canonical import canonical_dumps
 from .vendor_hashes import fnv1a_64_hex
 
@@ -26,22 +31,55 @@ class Witness:
     def __init__(self, path: str | Path):
         self.path = Path(path)
         self.rows: list[dict] = []
-        if self.path.exists():
-            for line in self.path.read_text(encoding="utf-8").splitlines():
-                if line.strip():
-                    self.rows.append(json.loads(line))
+        self.damage: str | None = None  # first unreadable line, if any
+        self._size = 0
+        self._load()
+
+    def _load(self) -> None:
+        if not self.path.exists():
+            return
+        data = self.path.read_bytes()
+        self.rows, self.damage, self._size = [], None, len(data)
+        for lineno, line in enumerate(data.split(b"\n"), 1):
+            if not line.strip():
+                continue
+            try:
+                row = json.loads(line)
+            except ValueError:
+                row = None
+            if not isinstance(row, dict):
+                self.damage = f"line {lineno}: not a JSON object (torn write?)"
+                return
+            self.rows.append(row)
 
     def _prev(self) -> str:
         return self.rows[-1]["chain_hash"] if self.rows else GENESIS
 
     def record(self, row: dict) -> dict:
+        if "row_hash" in row or "chain_hash" in row:
+            raise ValueError("row is already sealed")
         r = dict(row)
         r.setdefault("kind", "WITNESS/v1")
+        # hash what will be read back (JSON turns tuples into lists, keys into str)
+        r = json.loads(canonical_dumps(r))
         rh = _digest(r)
-        ch = fnv1a_64_hex(bytes.fromhex(self._prev()) + bytes.fromhex(rh))
-        r["row_hash"], r["chain_hash"] = rh, ch
-        with self.path.open("a", encoding="utf-8") as fh:
-            fh.write(canonical_dumps(r).decode("utf-8") + "\n")
+        with self.path.open("a+b") as fh:
+            if fcntl:  # one appender at a time; released on close
+                fcntl.flock(fh, fcntl.LOCK_EX)
+            end = fh.seek(0, 2)
+            if end != self._size:  # another writer got here: take its rows
+                self._load()
+            if self.damage:
+                raise ValueError(f"not appending to {self.path}: {self.damage}")
+            ch = fnv1a_64_hex(bytes.fromhex(self._prev()) + bytes.fromhex(rh))
+            r["row_hash"], r["chain_hash"] = rh, ch
+            line = canonical_dumps(r) + b"\n"
+            if end:
+                fh.seek(end - 1)
+                if fh.read(1) != b"\n":  # newline lost: do not glue two rows
+                    line = b"\n" + line
+            fh.write(line)
+            self._size = end + len(line)
         self.rows.append(r)
         return r
 
@@ -83,9 +121,18 @@ class Witness:
                 break
             if rh != _digest(r):
                 errors.append(f"row {idx}: row_hash mismatch")
-            if ch != fnv1a_64_hex(bytes.fromhex(prev) + bytes.fromhex(rh)):
+            try:
+                linked = ch == fnv1a_64_hex(
+                    bytes.fromhex(prev) + bytes.fromhex(rh))
+                bytes.fromhex(ch)
+            except (TypeError, ValueError):
+                errors.append(f"row {idx}: hash is not hex")
+                break
+            if not linked:
                 errors.append(f"row {idx}: chain_hash mismatch")
             prev = ch
+        if self.damage:
+            errors.append(self.damage)
         return (not errors), errors
 
     def quality_signals(self) -> dict:

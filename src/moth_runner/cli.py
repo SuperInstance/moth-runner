@@ -15,6 +15,9 @@ from .witness import Witness
 def cmd_run(args: argparse.Namespace) -> int:
     assert_pins()
     witness = Witness(args.witness)
+    if witness.damage:
+        print(f"error: {args.witness}: {witness.damage}", file=sys.stderr)
+        return 2
     throttle = Throttle(window=args.window)
     specs = load_genome_specs(args.genomes)
     summary = run_campaign(args.name, args.corpus, specs, args.ticks,
@@ -23,7 +26,17 @@ def cmd_run(args: argparse.Namespace) -> int:
     return 0
 
 
+def _missing(path: str) -> bool:
+    """A reader must not pass a witness that is not there."""
+    if Path(path).is_file():
+        return False
+    print(f"error: no witness file at {path}", file=sys.stderr)
+    return True
+
+
 def cmd_verify(args: argparse.Namespace) -> int:
+    if _missing(args.witness_file):
+        return 2
     ok, errors = Witness(args.witness_file).verify()
     if ok:
         print(f"OK: {args.witness_file} — witness testimony intact")
@@ -34,6 +47,8 @@ def cmd_verify(args: argparse.Namespace) -> int:
 
 
 def cmd_signals(args: argparse.Namespace) -> int:
+    if _missing(args.witness_file):
+        return 2
     w = Witness(args.witness_file)
     ok, errors = w.verify()
     print(json.dumps({"chain_ok": ok, "errors": errors,
