@@ -22,7 +22,7 @@ def _import_kernel():
     except ImportError as exc:  # pragma: no cover - environment guard
         raise RuntimeError(
             "moth-cells is required: pip install git+https://github.com/"
-            "SuperInstance/moth-cells@moth-cells-k1"
+            "SuperInstance/moth-cells@main"
         ) from exc
 
 
